@@ -3,22 +3,29 @@ import {
   clearCompleted as clearCompletedRequest,
   createTodo,
   deleteTodo,
+  getStats,
   listTodos,
   updateTodo,
 } from '../api/todos'
 
+export const PAGE_SIZE = 5
+
 export function useTodos() {
   const todos = ref([])
   const loading = ref(true)
+  const refreshing = ref(false)
   const loadFailed = ref(false)
   const adding = ref(false)
   const clearing = ref(false)
   const filter = ref('all')
   const query = ref('')
   const error = ref('')
+  const pagination = reactive({ page: 1, pageSize: PAGE_SIZE, total: 0, pages: 0 })
+  const stats = ref({ total: 0, active: 0, completed: 0 })
   const pendingIds = reactive(new Set())
 
   let errorTimer = null
+  let requestToken = 0
 
   function dismissError() {
     error.value = ''
@@ -39,46 +46,69 @@ export function useTodos() {
     if (index !== -1) todos.value.splice(index, 1, updated)
   }
 
-  const orderedTodos = computed(() =>
-    [...todos.value].sort((a, b) => {
-      if (a.completed !== b.completed) return a.completed ? 1 : -1
-      const byDate = new Date(b.created_at) - new Date(a.created_at)
-      return byDate !== 0 ? byDate : b.id - a.id
-    }),
-  )
-
-  const stats = computed(() => {
-    const total = todos.value.length
-    const completed = todos.value.filter((todo) => todo.completed).length
-    return { total, active: total - completed, completed }
-  })
-
-  const visibleTodos = computed(() => {
-    const keyword = query.value.trim().toLowerCase()
-    return orderedTodos.value.filter((todo) => {
-      if (filter.value === 'active' && todo.completed) return false
-      if (filter.value === 'completed' && !todo.completed) return false
-      return !keyword || todo.title.toLowerCase().includes(keyword)
-    })
-  })
-
   const completionRate = computed(() =>
     stats.value.total === 0
       ? 0
       : Math.round((stats.value.completed / stats.value.total) * 100),
   )
 
-  async function load() {
-    loading.value = true
-    loadFailed.value = false
+  /**
+   * Fetch one page plus the global counters.
+   *
+   * `silent` refreshes keep the current rows on screen (no skeleton), which is
+   * what mutations and search use. `resetPage` jumps back to the first page.
+   */
+  async function load({ page = null, resetPage = false, silent = false } = {}) {
+    if (resetPage) pagination.page = 1
+    else if (page !== null) pagination.page = Math.max(1, page)
+
+    const token = ++requestToken
+    if (silent) {
+      refreshing.value = true
+    } else {
+      loading.value = true
+      loadFailed.value = false
+    }
+
     try {
-      todos.value = await listTodos()
+      const [data, nextStats] = await Promise.all([
+        listTodos({
+          status: filter.value,
+          q: query.value.trim(),
+          page: pagination.page,
+          pageSize: pagination.pageSize,
+        }),
+        getStats(),
+      ])
+      if (token !== requestToken) return
+
+      // Deleting the last item of the last page can leave us out of range.
+      if (data.total > 0 && data.pages > 0 && pagination.page > data.pages) {
+        pagination.page = data.pages
+        return await load({ silent: true })
+      }
+
+      todos.value = data.items
+      pagination.page = data.page
+      pagination.total = data.total
+      pagination.pages = data.pages
+      stats.value = nextStats
+      loadFailed.value = false
     } catch (err) {
-      loadFailed.value = true
+      if (token !== requestToken) return
+      if (todos.value.length === 0) loadFailed.value = true
       notify(err)
     } finally {
-      loading.value = false
+      if (token === requestToken) {
+        loading.value = false
+        refreshing.value = false
+      }
     }
+  }
+
+  function goToPage(page) {
+    if (page < 1 || page > pagination.pages || page === pagination.page) return
+    load({ page, silent: true })
   }
 
   async function addTodo(title) {
@@ -86,8 +116,10 @@ export function useTodos() {
     if (!value || adding.value) return false
     adding.value = true
     try {
-      const created = await createTodo(value)
-      todos.value.unshift(created)
+      await createTodo(value)
+      filter.value = 'all'
+      query.value = ''
+      await load({ resetPage: true, silent: true })
       return true
     } catch (err) {
       notify(err)
@@ -104,6 +136,7 @@ export function useTodos() {
     todo.completed = nextCompleted
     try {
       replaceTodo(await updateTodo(todo.id, { completed: nextCompleted }))
+      await load({ silent: true })
     } catch (err) {
       todo.completed = !nextCompleted
       notify(err)
@@ -123,6 +156,7 @@ export function useTodos() {
     todo.title = value
     try {
       replaceTodo(await updateTodo(todo.id, { title: value }))
+      await load({ silent: true })
       return true
     } catch (err) {
       todo.title = previousTitle
@@ -142,6 +176,7 @@ export function useTodos() {
     todos.value = todos.value.filter((item) => item.id !== todo.id)
     try {
       await deleteTodo(todo.id)
+      await load({ silent: true })
     } catch (err) {
       todos.value.splice(Math.min(index, todos.value.length), 0, todo)
       notify(err)
@@ -151,16 +186,15 @@ export function useTodos() {
   }
 
   async function clearCompleted() {
-    if (clearing.value) return
-    const removed = todos.value.filter((todo) => todo.completed)
-    if (removed.length === 0) return
+    if (clearing.value || stats.value.completed === 0) return
 
     clearing.value = true
     todos.value = todos.value.filter((todo) => !todo.completed)
     try {
       await clearCompletedRequest()
+      await load({ silent: true })
     } catch (err) {
-      todos.value = [...todos.value, ...removed]
+      await load({ silent: true })
       notify(err)
     } finally {
       clearing.value = false
@@ -173,18 +207,19 @@ export function useTodos() {
 
   return {
     todos,
-    orderedTodos,
-    visibleTodos,
+    pagination,
     stats,
     completionRate,
     filter,
     query,
     loading,
+    refreshing,
     loadFailed,
     adding,
     clearing,
     error,
     load,
+    goToPage,
     addTodo,
     toggleTodo,
     renameTodo,

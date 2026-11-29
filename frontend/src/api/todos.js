@@ -24,12 +24,13 @@ async function request(path = '', options = {}) {
   return payload
 }
 
-export function listTodos({ status = 'all', q = '' } = {}) {
+export function listTodos({ status = 'all', q = '', page = 1, pageSize = 5 } = {}) {
   const params = new URLSearchParams()
   if (status !== 'all') params.set('status', status)
   if (q) params.set('q', q)
-  const suffix = params.toString() ? `?${params.toString()}` : ''
-  return request(suffix)
+  params.set('page', String(page))
+  params.set('page_size', String(pageSize))
+  return request(`?${params.toString()}`)
 }
 
 export function createTodo(title) {

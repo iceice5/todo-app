@@ -16,6 +16,12 @@ def create(client: TestClient, title: str, completed: bool = False) -> dict:
     return todo
 
 
+def list_items(client: TestClient, **params: object) -> list[dict]:
+    response = client.get("/api/todos", params=params or None)
+    assert response.status_code == 200, response.text
+    return response.json()["items"]
+
+
 def test_health(client: TestClient) -> None:
     response = client.get("/api/health")
     assert response.status_code == 200
@@ -32,9 +38,7 @@ def test_create_and_list_todo(client: TestClient) -> None:
     # Timestamps are serialized with an explicit UTC offset.
     assert todo["created_at"].endswith("+00:00")
 
-    listed = client.get("/api/todos")
-    assert listed.status_code == 200
-    assert [item["id"] for item in listed.json()] == [todo["id"]]
+    assert [item["id"] for item in list_items(client)] == [todo["id"]]
 
 
 def test_create_rejects_blank_and_overlong_titles(client: TestClient) -> None:
@@ -42,7 +46,7 @@ def test_create_rejects_blank_and_overlong_titles(client: TestClient) -> None:
         response = client.post("/api/todos", json=payload)
         assert response.status_code == 422, payload
 
-    assert client.get("/api/todos").json() == []
+    assert list_items(client) == []
 
 
 def test_filter_by_status_and_search(client: TestClient) -> None:
@@ -50,17 +54,17 @@ def test_filter_by_status_and_search(client: TestClient) -> None:
     beta = create(client, "Beta task", completed=True)
     gamma = create(client, "Gamma task", completed=True)
 
-    active = client.get("/api/todos", params={"status": "active"}).json()
+    active = list_items(client, status="active")
     assert [item["id"] for item in active] == [alpha["id"]]
 
-    completed = client.get("/api/todos", params={"status": "completed"}).json()
+    completed = list_items(client, status="completed")
     assert {item["id"] for item in completed} == {beta["id"], gamma["id"]}
 
-    found = client.get("/api/todos", params={"q": "beta"}).json()
+    found = list_items(client, q="beta")
     assert len(found) == 1
     assert found[0]["title"] == "Beta task"
 
-    combined = client.get("/api/todos", params={"status": "active", "q": "beta"}).json()
+    combined = list_items(client, status="active", q="beta")
     assert combined == []
 
 
@@ -110,7 +114,7 @@ def test_delete_todo(client: TestClient) -> None:
     assert response.status_code == 204
     assert response.content == b""
 
-    remaining = client.get("/api/todos").json()
+    remaining = list_items(client)
     assert [item["id"] for item in remaining] == [keep["id"]]
 
 
@@ -141,7 +145,7 @@ def test_clear_completed(client: TestClient) -> None:
     assert response.status_code == 200
     assert response.json() == {"deleted": 2}
 
-    remaining = client.get("/api/todos").json()
+    remaining = list_items(client)
     assert [item["title"] for item in remaining] == ["Active"]
     # Clearing again is a no-op.
     assert client.post("/api/todos/clear-completed").json() == {"deleted": 0}
@@ -152,5 +156,81 @@ def test_list_orders_active_before_completed(client: TestClient) -> None:
     create(client, "Completed", completed=True)
     create(client, "Second active")
 
-    titles = [item["title"] for item in client.get("/api/todos").json()]
+    titles = [item["title"] for item in list_items(client)]
     assert titles == ["Second active", "First active", "Completed"]
+
+
+def test_pagination_defaults_to_five_per_page(client: TestClient) -> None:
+    for number in range(1, 13):
+        create(client, f"Task {number}")
+
+    first = client.get("/api/todos").json()
+    assert first["page"] == 1
+    assert first["page_size"] == 5
+    assert first["total"] == 12
+    assert first["pages"] == 3
+    assert [item["title"] for item in first["items"]] == [
+        "Task 12",
+        "Task 11",
+        "Task 10",
+        "Task 9",
+        "Task 8",
+    ]
+
+    second = client.get("/api/todos", params={"page": 2}).json()
+    assert second["page"] == 2
+    assert [item["title"] for item in second["items"]] == [
+        "Task 7",
+        "Task 6",
+        "Task 5",
+        "Task 4",
+        "Task 3",
+    ]
+
+    third = client.get("/api/todos", params={"page": 3}).json()
+    assert [item["title"] for item in third["items"]] == ["Task 2", "Task 1"]
+
+
+def test_pagination_works_with_filters_and_custom_page_size(client: TestClient) -> None:
+    for number in range(1, 8):
+        create(client, f"Active {number}")
+    for number in range(1, 5):
+        create(client, f"Done {number}", completed=True)
+
+    completed = client.get(
+        "/api/todos", params={"status": "completed", "page": 2, "page_size": 3}
+    ).json()
+    assert completed["total"] == 4
+    assert completed["pages"] == 2
+    assert completed["page_size"] == 3
+    assert len(completed["items"]) == 1
+    assert completed["items"][0]["completed"] is True
+
+    active = client.get(
+        "/api/todos", params={"status": "active", "page": 2, "page_size": 4}
+    ).json()
+    assert active["total"] == 7
+    assert active["pages"] == 2
+    assert len(active["items"]) == 3
+
+    matching = client.get("/api/todos", params={"q": "Done"}).json()
+    assert matching["total"] == 4
+
+    # A page beyond the end is empty but still reports the true counters.
+    beyond = client.get("/api/todos", params={"page": 99}).json()
+    assert beyond["items"] == []
+    assert beyond["total"] == 11
+    assert beyond["pages"] == 3
+
+
+def test_pagination_empty_list_and_invalid_params(client: TestClient) -> None:
+    assert client.get("/api/todos").json() == {
+        "items": [],
+        "total": 0,
+        "page": 1,
+        "page_size": 5,
+        "pages": 0,
+    }
+
+    for params in ({"page": 0}, {"page": "x"}, {"page_size": 0}, {"page_size": 101}):
+        assert client.get("/api/todos", params=params).status_code == 422, params
