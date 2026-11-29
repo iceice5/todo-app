@@ -6,6 +6,7 @@ const props = defineProps({
   todos: { type: Array, required: true },
   total: { type: Number, default: 0 },
   loading: { type: Boolean, default: false },
+  refreshing: { type: Boolean, default: false },
   loadFailed: { type: Boolean, default: false },
   query: { type: String, default: '' },
   filter: { type: String, default: 'all' },
@@ -68,9 +69,9 @@ function runAction() {
 </script>
 
 <template>
-  <div class="todo-list">
+  <div class="todo-list" :class="{ 'is-refreshing': refreshing }">
     <div v-if="loading" class="skeleton-list" aria-label="正在加载任务" aria-busy="true">
-      <div v-for="n in 3" :key="n" class="skeleton-row">
+      <div v-for="n in 5" :key="n" class="skeleton-row">
         <span class="skeleton skeleton--check"></span>
         <span class="skeleton skeleton--text" :style="{ width: `${58 + n * 9}%` }"></span>
       </div>

@@ -1,22 +1,26 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import TodoForm from './components/TodoForm.vue'
 import TodoFooter from './components/TodoFooter.vue'
 import TodoList from './components/TodoList.vue'
+import TodoPager from './components/TodoPager.vue'
 import { useTodos } from './composables/useTodos'
 
 const {
-  visibleTodos,
+  todos,
+  pagination,
   stats,
   completionRate,
   filter,
   query,
   loading,
   loadFailed,
+  refreshing,
   adding,
   clearing,
   error,
   load,
+  goToPage,
   addTodo,
   toggleTodo,
   renameTodo,
@@ -58,20 +62,46 @@ function countFor(key) {
   return stats.value.total
 }
 
+let searchTimer = null
+
 async function handleAdd() {
   const added = await addTodo(newTitle.value)
-  if (added) {
-    newTitle.value = ''
-    filter.value = 'all'
-    query.value = ''
-  }
+  if (added) newTitle.value = ''
 }
 
 function handleFilter(key) {
+  if (filter.value === key) return
   filter.value = key
+  if (searchTimer) {
+    clearTimeout(searchTimer)
+    searchTimer = null
+  }
+  load({ resetPage: true })
 }
 
-onMounted(load)
+function handleSearch(value) {
+  query.value = value
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    searchTimer = null
+    load({ resetPage: true, silent: true })
+  }, 250)
+}
+
+function clearSearch() {
+  if (searchTimer) {
+    clearTimeout(searchTimer)
+    searchTimer = null
+  }
+  if (query.value === '') return
+  query.value = ''
+  load({ resetPage: true, silent: true })
+}
+
+onMounted(() => load())
+onBeforeUnmount(() => {
+  if (searchTimer) clearTimeout(searchTimer)
+})
 </script>
 
 <template>
@@ -158,17 +188,18 @@ onMounted(load)
               />
             </svg>
             <input
-              v-model="query"
+              :value="query"
               type="search"
               placeholder="搜索任务"
               aria-label="搜索任务"
+              @input="handleSearch($event.target.value)"
             />
             <button
               v-if="query"
               class="search__clear"
               type="button"
               aria-label="清除搜索"
-              @click="query = ''"
+              @click="clearSearch"
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path
@@ -184,8 +215,9 @@ onMounted(load)
         </div>
 
         <TodoList
-          :todos="visibleTodos"
+          :todos="todos"
           :total="stats.total"
+          :refreshing="refreshing"
           :loading="loading"
           :load-failed="loadFailed"
           :query="query"
@@ -194,9 +226,19 @@ onMounted(load)
           @toggle="toggleTodo"
           @rename="renameTodo"
           @remove="removeTodo"
-          @retry="load"
+          @retry="load()"
           @filter="handleFilter"
-          @clear-search="query = ''"
+          @clear-search="clearSearch"
+        />
+
+        <TodoPager
+          v-if="pagination.pages > 1"
+          :page="pagination.page"
+          :pages="pagination.pages"
+          :total="pagination.total"
+          :page-size="pagination.pageSize"
+          :disabled="refreshing"
+          @change="goToPage"
         />
 
         <TodoFooter

@@ -43,6 +43,16 @@ class TodoRead(BaseModel):
         return value.isoformat()
 
 
+class TodoPage(BaseModel):
+    """One page of todos plus the counters needed to render a pager."""
+
+    items: list[TodoRead]
+    total: int
+    page: int
+    page_size: int
+    pages: int
+
+
 class TodoStats(BaseModel):
     total: int
     active: int
